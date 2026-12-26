@@ -10,22 +10,18 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev python2 python3 cpio
+          sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev python2 python3 cpio gcc-aarch64-linux-gnu
 
       - name: Clone official RMX2185 Android 10 kernel source (4.9.190)
         run: |
           git clone --depth=1 https://github.com/realme-kernel-opensource/realmeC11_realmeC12_realmeC15_AndroidQ-kernel-source.git kernel_src
-
-      - name: Clone AOSP aarch64-linux-android-4.9 toolchain
-        run: |
-          git clone --depth=1 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 toolchain
 
       - name: Configure oppo6765_defconfig + AR9271 (ath9k_htc)
         run: |
           cd kernel_src
           export ARCH=arm64
           export SUBARCH=arm64
-          export CROSS_COMPILE="$GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-android-"
+          export CROSS_COMPILE=aarch64-linux-gnu-
           make O=out oppo6765_defconfig
           ./scripts/config --file out/.config \
             -e CONFIG_CFG80211 \
@@ -47,7 +43,7 @@ jobs:
           cd kernel_src
           export ARCH=arm64
           export SUBARCH=arm64
-          export CROSS_COMPILE="$GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-android-"
+          export CROSS_COMPILE=aarch64-linux-gnu-
           make O=out -j"$(nproc)" Image.gz 2>&1 | tee ../build.log
           ls -lh out/arch/arm64/boot/Image.gz
 
