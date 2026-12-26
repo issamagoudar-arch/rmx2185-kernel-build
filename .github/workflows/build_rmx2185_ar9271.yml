@@ -44,7 +44,7 @@ jobs:
           export ARCH=arm64
           export SUBARCH=arm64
           export CROSS_COMPILE=aarch64-linux-gnu-
-          make O=out -j"$(nproc)" Image.gz 2>&1 | tee ../build.log
+          make O=out HOSTCFLAGS="-fcommon" -j"$(nproc)" Image.gz 2>&1 | tee ../build.log
           ls -lh out/arch/arm64/boot/Image.gz
 
       - name: Upload build artifacts
