@@ -17,8 +17,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-9-aarch64-linux-gnu bc bison flex libssl-dev make python2
-          [ -f "/lib/firmware/$FW" ] || sudo apt-get install -y firmware-ath9k-htc
-          test -f "/lib/firmware/$FW"
+          sudo apt-get install -y firmware-ath9k-htc
+          FW_PATH=$(dpkg -L firmware-ath9k-htc | grep -m1 '9271.*\.fw$')
+          echo "FW=${FW_PATH#/lib/firmware/}" >> "$GITHUB_ENV"
 
       - name: Clone kernel
         run: |
