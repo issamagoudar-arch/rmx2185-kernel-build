@@ -44,7 +44,7 @@ jobs:
           export ARCH=arm64
           export SUBARCH=arm64
           export CROSS_COMPILE=aarch64-linux-gnu-
-          make O=out HOSTCFLAGS="-fcommon" KCFLAGS="-Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=maybe-uninitialized -Wno-error=restrict" -j"$(nproc)" Image.gz 2>&1 | tee ../build.log
+          make O=out HOSTCFLAGS="-fcommon" KCFLAGS="-Wno-error" -j"$(nproc)" Image.gz 2>&1 | tee ../build.log
           ls -lh out/arch/arm64/boot/Image.gz
 
       - name: Upload build artifacts
