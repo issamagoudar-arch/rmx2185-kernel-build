@@ -1,4 +1,4 @@
-name: Build RMX2185 AR9271 Kernel (4.9.190)
+name: Build RMX2185 kernel (AR9271)
 
 on:
   workflow_dispatch:
@@ -6,52 +6,67 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      FW: ath9k_htc/htc_9271-1.4.0.fw
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Install build dependencies
+      - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev python2 python3 cpio gcc-aarch64-linux-gnu
+          sudo apt-get install -y gcc-9-aarch64-linux-gnu bc bison flex libssl-dev make python2
+          [ -f "/lib/firmware/$FW" ] || sudo apt-get install -y firmware-ath9k-htc
+          test -f "/lib/firmware/$FW"
 
-      - name: Clone official RMX2185 Android 10 kernel source (4.9.190)
+      - name: Clone kernel
         run: |
-          git clone --depth=1 https://github.com/realme-kernel-opensource/realmeC11_realmeC12_realmeC15_AndroidQ-kernel-source.git kernel_src
+          git clone --depth=1 -b master https://github.com/realme-kernel-opensource/realmeC11_realmeC12_realmeC15_AndroidQ-kernel-source.git kernel
+          git -C kernel rev-parse HEAD
 
-      - name: Configure oppo6765_defconfig + AR9271 (ath9k_htc)
+      - name: Remove hardcoded -Werror
+        working-directory: kernel
         run: |
-          cd kernel_src
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          make O=out oppo6765_defconfig
-          ./scripts/config --file out/.config \
-            -e CONFIG_CFG80211 \
-            -e CONFIG_MAC80211 \
-            -e CONFIG_ATH_COMMON \
-            -e CONFIG_ATH9K_HW \
-            -e CONFIG_ATH9K_COMMON \
-            -e CONFIG_ATH9K_HTC \
-            -e CONFIG_USB_MTK_HDRC \
-            -e CONFIG_USB_MTK_OTG \
-            -e CONFIG_FW_LOADER
-          make O=out olddefconfig
-          for opt in CONFIG_CFG80211=y CONFIG_MAC80211=y CONFIG_ATH_COMMON=y CONFIG_ATH9K_HTC=y CONFIG_USB_MTK_HDRC=y CONFIG_USB_MTK_OTG=y CONFIG_FW_LOADER=y; do
-            grep -q "^${opt}$" out/.config || { echo "MISSING: $opt"; exit 1; }
-          done
+          grep -rlE --include='Makefile*' --include='Kbuild*' --include='*.mk' \
+            -e '-Werror([[:space:]]|$)' . | xargs sed -i -E 's/-Werror([[:space:]]|$)/\1/g'
 
-      - name: Compile Image.gz
+      - name: Configure and build
+        working-directory: kernel
         run: |
-          cd kernel_src
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          make O=out HOSTCFLAGS="-fcommon" KCFLAGS="-Wno-error" -j"$(nproc)" Image.gz 2>&1 | tee ../build.log
-          ls -lh out/arch/arm64/boot/Image.gz
+          M=(make O=out ARCH=arm64
+             CROSS_COMPILE=aarch64-linux-gnu-
+             CC=aarch64-linux-gnu-gcc-9
+             HOSTCC="gcc -fcommon"
+             python=python2
+             TARGET_PRODUCT=full_oppo6765
+             KCFLAGS="-Wno-error=strict-prototypes -Wno-error=implicit-int -Wno-error=incompatible-pointer-types -Wno-error=date-time")
 
-      - name: Upload build artifacts
+          {
+            "${M[@]}" oppo6765_defconfig
+            ./scripts/config --file out/.config \
+              -e WLAN -e WLAN_VENDOR_ATH -e ATH_CARDS -e MAC80211 -e ATH9K_HTC \
+              --set-str EXTRA_FIRMWARE "$FW" \
+              --set-str EXTRA_FIRMWARE_DIR /lib/firmware
+            "${M[@]}" olddefconfig
+
+            for o in MAC80211 ATH_COMMON ATH9K_HW ATH9K_COMMON ATH9K_HTC; do
+              grep -qx "CONFIG_$o=y" out/.config || { echo "CONFIG_$o is not set"; exit 1; }
+            done
+
+            "${M[@]}" -j"$(nproc)" Image.gz
+            # Serial on purpose: parallel DTB builds race in this tree
+            "${M[@]}" -j1 Image.gz-dtb
+          } 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Upload artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rmx2185-ar9271-kernel
+          name: rmx2185-ar9271
           path: |
-            kernel_src/out/arch/arm64/boot/Image.gz
-            kernel_src/out/.config
+            kernel/out/arch/arm64/boot/Image.gz
+            kernel/out/arch/arm64/boot/Image.gz-dtb
+            kernel/out/.config
             build.log
+          include-hidden-files: true
