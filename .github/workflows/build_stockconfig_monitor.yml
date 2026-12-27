@@ -49,7 +49,18 @@ jobs:
           export SUBARCH=arm64
           export CROSS_COMPILE=aarch64-linux-gnu-
           make O=out olddefconfig
-          # show any config drift from olddefconfig
+          # CI-only unblock: remove missing Realme LCM driver not present in regiorvn source.
+          # config.gz is NOT modified; only out/.config is adjusted for this build.
+          python3 - <<'PY'
+          p='out/.config'
+          s=open(p).read()
+          old='CONFIG_CUSTOM_KERNEL_LCM="nt36525b_hlt_psc_g_hdp_dsi_vdo_lcm "'
+          new='CONFIG_CUSTOM_KERNEL_LCM=" "'
+          assert old in s, 'expected LCM config line not found'
+          open(p,'w').write(s.replace(old,new))
+          print('REMOVED nt36525b_hlt_psc_g_hdp_dsi_vdo_lcm from CONFIG_CUSTOM_KERNEL_LCM (out/.config only)')
+          PY
+          # show config diff (includes olddefconfig drift + CI-only LCM removal)
           diff -u ../RMX2185_WIFI_RESEARCH/stock.config.from_gz out/.config || true
 
       - name: Note toolchain (stock was Android clang 9.0.3)
