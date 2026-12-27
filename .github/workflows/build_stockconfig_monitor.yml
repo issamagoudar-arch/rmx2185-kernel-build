@@ -1,0 +1,248 @@
+name: RMX2185 stock-config gen4m CRC check (NO FLASH/NO LOAD)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev python3 gcc-9-aarch64-linux-gnu
+
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Clone regiorvn MT6765 source at fixed commit
+        run: |
+          git clone https://github.com/regiorvn/android_kernel_realme_mt6765.git kernel_src
+          cd kernel_src
+          git checkout 3d99346ffec5dc785f1c7f75a73a02e7399898ac
+          git rev-parse HEAD
+
+      - name: Prepare stock config (no additions)
+        run: |
+          cd kernel_src
+          mkdir -p out
+          gzip -dc ../RMX2185_WIFI_RESEARCH/config.gz > out/.config
+          cp out/.config ../RMX2185_WIFI_RESEARCH/stock.config.from_gz
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          make O=out olddefconfig
+          # show any config drift from olddefconfig
+          diff -u ../RMX2185_WIFI_RESEARCH/stock.config.from_gz out/.config || true
+
+      - name: Note toolchain (stock was Android clang 9.0.3)
+        run: |
+          aarch64-linux-gnu-gcc-9 --version | head -2
+          echo "NOTE: stock modules were built with Android clang 9.0.3 (r353983c); this CI uses gcc-9-aarch64-linux-gnu for CRC comparison." | tee artifacts_note.txt
+
+      - name: Build kernel (stock config) and save artifacts
+        run: |
+          set -e
+          cd kernel_src
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          make O=out -j$(nproc) Image.gz-dtb modules
+          cd ..
+          mkdir -p artifacts/kernel
+          cp kernel_src/out/.config artifacts/kernel/config
+          cp kernel_src/out/Module.symvers artifacts/kernel/Module.symvers
+          cp kernel_src/out/System.map artifacts/kernel/System.map
+          cp kernel_src/out/vmlinux artifacts/kernel/vmlinux
+          cp kernel_src/out/arch/arm64/boot/Image.gz-dtb artifacts/kernel/Image.gz-dtb
+          cp artifacts_note.txt artifacts/kernel/toolchain_note.txt
+
+      - name: Build UNPATCHED gen4m module (stock source)
+        run: |
+          set -e
+          cd kernel_src
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          # gen4m requires these vars from parent Makefile; build fails with "Unsupported HIF" without them
+          export MTK_COMBO_CHIP=CONNAC
+          export WLAN_CHIP_ID=6765
+          export MTK_ANDROID_WMT=y
+          export CONFIG_MTK_COMBO_WIFI_HIF=axi
+          export MTK_PLATFORM=mt6765
+          export TARGET_PRODUCT=full_oppo6765
+          # CI-only: remove -Werror to avoid unrelated warnings breaking build (not in patch)
+          sed -i 's/-Werror/-Wno-error/g' drivers/misc/mediatek/connectivity/wlan/core/gen4m/Makefile
+          make O=out olddefconfig
+          make O=out -j$(nproc) M=drivers/misc/mediatek/connectivity/wlan/core/gen4m \
+            MTK_COMBO_CHIP=CONNAC WLAN_CHIP_ID=6765 MTK_ANDROID_WMT=y \
+            CONFIG_MTK_COMBO_WIFI_HIF=axi MTK_PLATFORM=mt6765 TARGET_PRODUCT=full_oppo6765 \
+            modules
+          cd ..
+          mkdir -p artifacts/unpatched
+          find kernel_src/out -path '*gen4m*wlan_drv_gen4m*.ko' -not -path '*/patched/*' -exec cp {} artifacts/unpatched/ \;
+          ls -la artifacts/unpatched
+
+      - name: Apply v2 patch and build PATCHED gen4m module
+        run: |
+          set -e
+          cd kernel_src
+          patch -p1 --dry-run < ../RMX2185_WIFI_RESEARCH/monitor_rx_fix_v2.patch
+          patch -p1 < ../RMX2185_WIFI_RESEARCH/monitor_rx_fix_v2.patch
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          make O=out olddefconfig
+          make O=out -j$(nproc) M=drivers/misc/mediatek/connectivity/wlan/core/gen4m \
+            MTK_COMBO_CHIP=CONNAC WLAN_CHIP_ID=6765 MTK_ANDROID_WMT=y \
+            CONFIG_MTK_COMBO_WIFI_HIF=axi MTK_PLATFORM=mt6765 TARGET_PRODUCT=full_oppo6765 \
+            modules
+          cd ..
+          mkdir -p artifacts/patched
+          find kernel_src/out -path '*gen4m*wlan_drv_gen4m*.ko' -exec cp {} artifacts/patched/ \;
+          # keep both: copy unpatched by name
+          ls -la artifacts/patched
+
+      - name: CRC comparison (Module.symvers vs stock __versions)
+        run: |
+          python3 - <<'PY'
+          import csv, os
+          symvers={}
+          with open('kernel_src/out/Module.symvers') as f:
+            for line in f:
+              p=line.strip().split()
+              if len(p)>=2:
+                # crc symbol module [export]
+                symvers[p[1]]=(p[0], p[2] if len(p)>2 else '')
+          report=[]
+          for name in ['wlan_drv_gen4m','wmt_drv','wmt_chrdev_wifi']:
+            vfile=f'RMX2185_WIFI_RESEARCH/{name}.versions.txt'
+            if not os.path.exists(vfile):
+              continue
+            for line in open(vfile):
+              line=line.strip()
+              if not line: continue
+              stock_crc,sym=line.split(None,1)
+              built=symvers.get(sym)
+              built_crc=built[0] if built else None
+              built_mod=built[1] if built else None
+              match = (built_crc == stock_crc) if built_crc else None
+              report.append({'stock_module':name,'symbol':sym,'stock_crc':stock_crc,'built_crc':built_crc,'built_module':built_mod,'match':match})
+          os.makedirs('artifacts',exist_ok=True)
+          with open('artifacts/crc_compare.csv','w',newline='') as f:
+            w=csv.DictWriter(f,fieldnames=['stock_module','symbol','stock_crc','built_crc','built_module','match'])
+            w.writeheader(); w.writerows(report)
+          total=len(report)
+          match_n=sum(1 for r in report if r['match'] is True)
+          mismatch_n=sum(1 for r in report if r['match'] is False)
+          missing_n=sum(1 for r in report if r['match'] is None)
+          lines=[]
+          lines.append(f'total={total}')
+          lines.append(f'match={match_n}')
+          lines.append(f'mismatch={mismatch_n}')
+          lines.append(f'missing={missing_n}')
+          lines.append('')
+          lines.append('MISMATCHES:')
+          for r in report:
+            if r['match'] is False:
+              lines.append(f"  {r['stock_module']} {r['symbol']}: stock={r['stock_crc']} built={r['built_crc']} built_module={r['built_module']}")
+          lines.append('')
+          lines.append('MISSING:')
+          for r in report:
+            if r['match'] is None:
+              lines.append(f"  {r['stock_module']} {r['symbol']}: stock={r['stock_crc']} built=MISSING")
+          text='\n'.join(lines)+'\n'
+          open('artifacts/crc_summary.txt','w').write(text)
+          print(text)
+          PY
+
+      - name: Compare patched vs unpatched __versions (must be identical)
+        run: |
+          python3 - <<'PY'
+          import subprocess, os, glob
+          def versions(path):
+            # read __versions section via readelf
+            r=subprocess.run(['readelf','-W','-x','__versions',path],capture_output=True,text=True)
+            return r.stdout
+          # also use modprobe --dump-modversions equivalent: strings of __versions not reliable; use python struct parse
+          import struct
+          def read_versions_ko(path):
+            r=subprocess.run(['readelf','-W','-S',path],capture_output=True,text=True)
+            # fallback: use objcopy? easier parse ELF sections with python
+            from elftools.elf.elffile import ELFFile
+            with open(path,'rb') as f:
+              e=ELFFile(f)
+              sec=e.get_section_by_name('__versions')
+              if sec is None: return {}
+              d=sec.data()
+              out={}
+              for i in range(0,len(d),64):
+                chunk=d[i:i+64]
+                if len(chunk)<64: break
+                crc=struct.unpack_from('<I',chunk,0)[0]
+                name=chunk[8:64].split(b'\x00',1)[0].decode('ascii','ignore')
+                if name: out[name]=crc
+              return out
+          # install pyelftools
+          subprocess.check_call(['python3','-m','pip','install','pyelftools','-q'])
+          from elftools.elf.elffile import ELFFile
+          def read_versions_ko(path):
+            with open(path,'rb') as f:
+              e=ELFFile(f)
+              sec=e.get_section_by_name('__versions')
+              if sec is None: return {}
+              d=sec.data(); out={}
+              for i in range(0,len(d),64):
+                chunk=d[i:i+64]
+                if len(chunk)<64: break
+                crc=struct.unpack_from('<I',chunk,0)[0]
+                name=chunk[8:64].split(b'\x00',1)[0].decode('ascii','ignore')
+                if name: out[name]=crc
+              return out
+          unpatched=sorted(glob.glob('artifacts/unpatched/*.ko'))
+          patched=sorted(glob.glob('artifacts/patched/*.ko'))
+          lines=[]
+          lines.append(f'unpatched_kos={unpatched}')
+          lines.append(f'patched_kos={patched}')
+          if unpatched and patched:
+            uv=read_versions_ko(unpatched[0])
+            pv=read_versions_ko(patched[0])
+            same = (uv==pv)
+            lines.append(f'__versions_identical={same}')
+            lines.append(f'unpatched_count={len(uv)} patched_count={len(pv)}')
+            for k in sorted(set(uv)|set(pv)):
+              if uv.get(k)!=pv.get(k):
+                lines.append(f' DIFF {k}: unpatched={uv.get(k)} patched={pv.get(k)}')
+          else:
+            lines.append('__versions_identical=UNKNOWN (missing ko)')
+          text='\n'.join(lines)+'\n'
+          open('artifacts/versions_compare.txt','w').write(text)
+          print(text)
+          PY
+
+      - name: modinfo vermagic check
+        run: |
+          python3 - <<'PY'
+          import subprocess, glob, os
+          target="4.9.190+ SMP preempt mod_unload modversions aarch64"
+          lines=[f'stock_vermagic={target}']
+          for label,pat in [('unpatched','artifacts/unpatched/*.ko'),('patched','artifacts/patched/*.ko')]:
+            for p in sorted(glob.glob(pat)):
+              r=subprocess.run(['modinfo',p],capture_output=True,text=True)
+              vermagic=''
+              for line in r.stdout.splitlines():
+                if line.lower().startswith('vermagic:'):
+                  vermagic=line.split(':',1)[1].strip()
+              lines.append(f'{label}_ko={os.path.basename(p)}')
+              lines.append(f'{label}_vermagic={vermagic}')
+              lines.append(f'{label}_vermagic_matches_stock={vermagic==target}')
+          text='\n'.join(lines)+'\n'
+          open('artifacts/vermagic_check.txt','w').write(text)
+          print(text)
+          PY
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rmx2185-stockconfig-monitor-crc-check
+          path: artifacts/

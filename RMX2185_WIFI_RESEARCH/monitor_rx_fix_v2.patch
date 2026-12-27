@@ -1,0 +1,52 @@
+diff --git a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_rx.c b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_rx.c
+index 36ee7554d..7e41aa702 100644
+--- a/drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_rx.c
++++ b/drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_rx.c
+@@ -395,8 +395,12 @@ void nicRxFillRFB(IN struct ADAPTER *prAdapter,
+ 	prSwRfb->u2RxStatusOffst = u2RxStatusOffset;
+ 	prSwRfb->pvHeader = (uint8_t *) prRxStatus +
+ 		u2RxStatusOffset + u4HeaderOffset;
+-	prSwRfb->u2PacketLen = (uint16_t) (u4PktLen -
+-		(u2RxStatusOffset + u4HeaderOffset));
++	/* UNTESTED: avoid uint16_t underflow on runt/malformed frames */
++	if (u4PktLen > (uint32_t)(u2RxStatusOffset + u4HeaderOffset))
++		prSwRfb->u2PacketLen = (uint16_t) (u4PktLen -
++			(u2RxStatusOffset + u4HeaderOffset));
++	else
++		prSwRfb->u2PacketLen = 0;
+ 	prSwRfb->u2HeaderLen = (uint16_t)
+ 		HAL_RX_STATUS_GET_HEADER_LEN(prRxStatus);
+ 	prSwRfb->ucWlanIdx = (uint8_t) HAL_RX_STATUS_GET_WLAN_IDX(
+@@ -1418,6 +1422,12 @@ void nicRxProcessMonitorPacket(IN struct ADAPTER *prAdapter,
+ 
+ 	nicRxFillRFB(prAdapter, prSwRfb);
+ 
++	/* UNTESTED: drop runt/malformed frames (length was clamped to 0) */
++	if (prSwRfb->u2PacketLen == 0) {
++		nicRxReturnRFB(prAdapter, prSwRfb);
++		return;
++	}
++
+ 	/* can't parse radiotap info if no rx vector */
+ 	if (((prSwRfb->ucGroupVLD & BIT(RX_GROUP_VLD_2)) == 0)
+ 	    || ((prSwRfb->ucGroupVLD & BIT(RX_GROUP_VLD_3)) == 0)) {
+@@ -1547,6 +1557,19 @@ void nicRxProcessMonitorPacket(IN struct ADAPTER *prAdapter,
+ 	if ((u4ItPresent & RADIOTAP_FIELD_VHT))
+ 		nicRxFillRadiotapVHT(&rMonitorRadiotap, prRxStatusGroup3);
+ 
++	/* UNTESTED: radiotap prepend and payload must fit inside the skb */
++	prSkb = (struct sk_buff *)(prSwRfb->pvPacket);
++	if (!prSkb ||
++	    (uint8_t *)prSwRfb->pvHeader < prSkb->head ||
++	    (size_t)((uint8_t *)prSwRfb->pvHeader - prSkb->head) <
++		u4RadiotapLen ||
++	    (size_t)(skb_end_pointer(prSkb) -
++		((uint8_t *)prSwRfb->pvHeader - u4RadiotapLen)) <
++		(size_t)(u4RadiotapLen + prSwRfb->u2PacketLen)) {
++		nicRxReturnRFB(prAdapter, prSwRfb);
++		return;
++	}
++
+ 	prSwRfb->pvHeader -= u4RadiotapLen;
+ 	kalMemCopy(prSwRfb->pvHeader, &rMonitorRadiotap,
+ 		   u4RadiotapLen);
