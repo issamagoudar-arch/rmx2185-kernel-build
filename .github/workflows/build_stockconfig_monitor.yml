@@ -37,7 +37,9 @@ jobs:
 
       - name: Note toolchain (stock was Android clang 9.0.3)
         run: |
-          aarch64-linux-gnu-gcc-9 --version | head -2
+          sudo ln -sf /usr/bin/aarch64-linux-gnu-gcc-9 /usr/bin/aarch64-linux-gnu-gcc
+          sudo ln -sf /usr/bin/aarch64-linux-gnu-g++-9 /usr/bin/aarch64-linux-gnu-g++ || true
+          aarch64-linux-gnu-gcc --version | head -2
           echo "NOTE: stock modules were built with Android clang 9.0.3 (r353983c); this CI uses gcc-9-aarch64-linux-gnu for CRC comparison." | tee artifacts_note.txt
 
       - name: Build kernel (stock config) and save artifacts
