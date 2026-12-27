@@ -52,13 +52,20 @@ jobs:
           # CI-only unblock: remove missing Realme LCM driver not present in regiorvn source.
           # config.gz is NOT modified; only out/.config is adjusted for this build.
           python3 - <<'PY'
+          import re
           p='out/.config'
           s=open(p).read()
-          old='CONFIG_CUSTOM_KERNEL_LCM="nt36525b_hlt_psc_g_hdp_dsi_vdo_lcm "'
-          new='CONFIG_CUSTOM_KERNEL_LCM=" "'
-          assert old in s, 'expected LCM config line not found'
-          open(p,'w').write(s.replace(old,new))
-          print('REMOVED nt36525b_hlt_psc_g_hdp_dsi_vdo_lcm from CONFIG_CUSTOM_KERNEL_LCM (out/.config only)')
+          m=re.search(r'^CONFIG_CUSTOM_KERNEL_LCM="(.*)"\s*$', s, re.M)
+          assert m, 'CONFIG_CUSTOM_KERNEL_LCM line not found'
+          val=m.group(1)
+          token='nt36525b_hlt_psc_g_hdp_dsi_vdo_lcm'
+          assert token in val.split(), f'{token} not found in CONFIG_CUSTOM_KERNEL_LCM'
+          parts=[x for x in val.split() if x != token]
+          newval=' '.join(parts)
+          s2=s[:m.start(1)] + newval + s[m.end(1):]
+          open(p,'w').write(s2)
+          print('REMOVED', token, 'from CONFIG_CUSTOM_KERNEL_LCM (out/.config only)')
+          print('NEW CONFIG_CUSTOM_KERNEL_LCM="' + newval + '"')
           PY
           # show config diff (includes olddefconfig drift + CI-only LCM removal)
           diff -u ../RMX2185_WIFI_RESEARCH/stock.config.from_gz out/.config || true
