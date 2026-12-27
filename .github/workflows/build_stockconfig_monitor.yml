@@ -17,9 +17,26 @@ jobs:
 
       - name: Clone regiorvn MT6765 source at fixed commit
         run: |
-          git clone https://github.com/regiorvn/android_kernel_realme_mt6765.git kernel_src
+          set -e
+          mkdir -p kernel_src
           cd kernel_src
-          git checkout 3d99346ffec5dc785f1c7f75a73a02e7399898ac
+          git init
+          git remote add origin https://github.com/regiorvn/android_kernel_realme_mt6765.git
+          fetched=0
+          for i in 1 2 3 4 5; do
+            if timeout 900 git fetch --depth 1 origin 3d99346ffec5dc785f1c7f75a73a02e7399898ac; then
+              fetched=1
+              break
+            fi
+            echo "fetch attempt $i failed, retrying in 15s..."
+            sleep 15
+          done
+          if [ "$fetched" != "1" ]; then
+            echo "ERROR: failed to fetch target commit after retries"
+            exit 1
+          fi
+          git checkout FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "3d99346ffec5dc785f1c7f75a73a02e7399898ac"
           git rev-parse HEAD
 
       - name: Prepare stock config (no additions)
